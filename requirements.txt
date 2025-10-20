@@ -1,0 +1,11 @@
+kafka-python
+paho-mqtt
+pymongo
+geopy
+shapely
+numpy
+pandas
+fastapi
+uvicorn[standard]
+geohash2
+

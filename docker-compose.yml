@@ -1,0 +1,212 @@
+services:
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: mosquitto
+    ports:
+      - "1883:1883"  # MQTT Port
+      - "9001:9001"  # WebSocket Port
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+    networks:
+      - spark-network
+    command: mosquitto -c /mosquitto/config/mosquitto.conf
+
+  kafka:
+    image: apache/kafka:4.1.0
+    container_name: kafka
+    hostname: kafka
+    ports:
+      - "9092:9092"  
+      - "9093:9093"   
+      - "29092:29092" 
+    environment:
+      # KRaft Configuration
+      - KAFKA_KRAFT_MODE=true
+      - KAFKA_PROCESS_ROLES=controller,broker
+      - KAFKA_NODE_ID=1
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:29092
+      - KAFKA_CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qg
+
+      # Listener Configuration
+      - KAFKA_LISTENERS=INTERNAL://:9092,EXTERNAL://:9093,CONTROLLER://:29092
+      - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka:9092,EXTERNAL://localhost:9093
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+
+      # Storage Configuration
+      - KAFKA_LOG_DIRS=/var/lib/kafka/data
+
+      # Topic Configuration
+      - KAFKA_AUTO_CREATE_TOPICS_ENABLE= true
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
+
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - spark-network
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8083:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    networks:
+      - spark-network
+
+  spark-master:
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    container_name: spark-master
+    hostname: spark-master
+    ports:
+      - "8080:8080"  
+      - "7077:7077"  
+      - "4040:4040" 
+    environment:
+      - SPARK_MODE=master
+      - SPARK_MASTER_HOST=spark-master
+      - SPARK_MASTER_PORT=7077
+      - SPARK_MASTER_WEBUI_PORT=8080
+      - MONGO_URI=mongodb://mongo:27017
+    volumes:
+      - ./spark_jobs:/opt/spark-jobs
+      - ./scripts:/opt/scripts
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    networks:
+      - spark-network
+
+  # Spark Worker  
+  spark-worker-1:
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    container_name: spark-worker-1
+    hostname: spark-worker-1
+    ports:
+      - "8081:8081"  
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_WEBUI_PORT=8081
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+      - MONGO_URI=mongodb://mongo:27017
+    volumes:
+      - ./spark_jobs:/opt/spark-jobs
+      - ./scripts:/opt/scripts
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    networks:
+      - spark-network
+
+  spark-worker-2:
+    build:
+      context: .
+      dockerfile: docker/spark.Dockerfile
+    container_name: spark-worker-2
+    hostname: spark-worker-2
+    ports:
+      - "8082:8081"  
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_WEBUI_PORT=8081
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+      - MONGO_URI=mongodb://mongo:27017
+    volumes:
+      - ./spark_jobs:/opt/spark-jobs
+      - ./scripts:/opt/scripts
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    networks:
+      - spark-network
+
+  mongo:
+    image: mongo:7.0
+    container_name: mongo
+    restart: always
+    ports:
+        - "27017:27017"
+    volumes:
+        - ./mongo-data:/data/db
+    networks:
+      - spark-network
+
+  dashboard-api:
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    container_name: dashboard-api
+    ports:
+      - "5000:5000"
+    environment:
+      - MONGO_URI=mongodb://mongo:27017
+    volumes:
+      - ./dashboard:/app
+    depends_on:
+      - mongo
+    networks:
+      - spark-network
+    command: tail -f /dev/null
+
+  mqtt-kafka-bridge:
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    container_name: mqtt-kafka-bridge
+    environment:
+      - MQTT_BROKER=mosquitto
+      - MQTT_PORT=1883
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+    volumes:
+      - ./mqtt_kafka_bridge:/app
+    depends_on:
+      - mosquitto
+      - kafka
+    networks:
+      - spark-network
+    command: tail -f /dev/null
+
+  gps-simulator:
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    container_name: gps-simulator
+    environment:
+      - MQTT_BROKER=mosquitto
+      - MQTT_PORT=1883
+    volumes:
+      - ./gps_simulator:/app
+    depends_on:
+      - mosquitto
+    networks:
+      - spark-network
+    command: tail -f /dev/null
+
+networks:
+  spark-network:
+    driver: bridge
+
+volumes:
+  kafka-data:
+    driver: local
